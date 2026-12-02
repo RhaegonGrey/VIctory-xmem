@@ -40,6 +40,9 @@ pub mod external;
 mod faultbook;
 pub(crate) mod fence;
 pub mod frame;
+// Claude Opus 5.5, CGBJ-065: AMD frame generation on the host (VICTORY_FRAMEGEN=1), from chapter-xen;
+// named hostfg since upstream's own `framegen` (VICTORY_FIDELITYFX_FRAMEGEN) came in (CGBJ-086).
+pub mod hostfg;
 #[cfg(windows)]
 mod framegen;
 #[cfg(all(windows, feature = "diagnostics"))]

@@ -408,6 +408,24 @@ pub(crate) fn with_view_heap<T>(f: impl FnOnce(&host::HostHeap) -> T) -> Option<
     Some(f(host))
 }
 
+/// Runs `f` on the host heap of every shader-visible view heap (nothing is
+/// waited for). From Slaktarn700/SlaktarnVI dd0bd32 (`VICTORY_ANTI_FLICKER`).
+#[cfg(windows)]
+pub(crate) fn for_each_view_heap(mut f: impl FnMut(&host::HostHeap)) {
+    let Ok(heaps) = SHADER_HEAPS.try_read() else {
+        return;
+    };
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: registered heaps are live while `heaps` is held.
+        let heap = unsafe { &*(at as *const Heap) };
+        if !heap.samplers()
+            && let Some(Some(host)) = heap.host.get()
+        {
+            f(host);
+        }
+    }
+}
+
 #[cfg(windows)]
 impl Drop for Heap {
     fn drop(&mut self) {
@@ -1001,7 +1019,21 @@ fn wait_for(resource: usize, handle: u64) {
         }
         slots.len() > MOST
     };
-    if many {
+    // A small texture written through unordered access alone may be taken
+    // from the heap by index only: no list would ever name it, and the slot
+    // would wait for ever (`crate::resource::made_with_its_view`).
+    static UNORDERED_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = !many && crate::resource::made_with_its_view(resource as This);
+    if now {
+        let n = UNORDERED_NOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(
+                n,
+                "host copies made for small unordered-access textures when their views were written into the view heap, since the start (VICTORY_UNORDERED_NOW_KB)"
+            );
+        }
+    }
+    if many || now {
         // Makes it, and notes it made.
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {

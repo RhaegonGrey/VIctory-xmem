@@ -140,7 +140,10 @@ pub fn run(
         // the title's own upscaling at its own sizes, on any console
         // profile; on Series S that is the title's 720p -> 1080p FSR, whose
         // console programs are translated otherwise.
-        let host_fsr = std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1");
+        // (Claude Opus 5.5, CGBJ-065/086: also for our frame generation on the
+        // host, VICTORY_FRAMEGEN=1, and our older name VICTORY_FFX_HOST=1.)
+        let asked = |name: &str| std::env::var(name).is_ok_and(|v| v.trim() == "1");
+        let host_fsr = asked("VICTORY_FSR_HOST") || asked("VICTORY_FFX_HOST") || asked("VICTORY_FRAMEGEN");
         if host_fsr && cfg.fidelityfx_dir.is_none() {
             victory_core::menu::needs_attention(
                 "VICTORY_FSR_HOST",
@@ -375,6 +378,14 @@ pub fn run(
     victory_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // Mods (VICTORY_MODS; off without it): a script hook finds the title's
+    // image, mapped and bound by now, before any of its code runs.
+    #[cfg(windows)]
+    victory_hle::runtime::load_mods();
+    // VICTORY_RANGE_GUARD=1 (off without it): watches the title's range
+    // allocator ring for the damage behind the long-session hang (#57).
+    #[cfg(windows)]
+    victory_hle::range_guard::start(image.base(), image.info().size_of_image as usize);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main

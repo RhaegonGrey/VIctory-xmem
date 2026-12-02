@@ -1271,11 +1271,15 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
 /// copy was recorded after the upload was asked for and submitted before it
 /// ([`GpuWritten`]). Off, a texture the host copied into is not uploaded
 /// again from the copy's recording on, and nothing else is kept.
+///
+/// On by default on this branch (`=0` turns it off; Claude Opus 5.5,
+/// CGBJ-087): upstream made it opt-in in #83 for a reported regression, and
+/// on an RX 9070 XT without ray tracing the shadows of vegetation flickered
+/// without it and did not with it (02.12.2026).
 pub(crate) fn keep_gpu_written() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("VICTORY_KEEP_GPU_WRITTEN")
-            .map_or_else(|_| crate::resource::placed_copied(), |v| v.trim() == "1");
+        let on = std::env::var("VICTORY_KEEP_GPU_WRITTEN").map_or(true, |v| v.trim() != "0");
         tracing::info!(
             on,
             "uploads over textures the host GPU wrote since they were asked for are left out (VICTORY_KEEP_GPU_WRITTEN)"

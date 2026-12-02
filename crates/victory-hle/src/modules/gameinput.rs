@@ -1819,6 +1819,12 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            // The scripted keys (`VICTORY_KEYS`, `VICTORY_KEYS_FILE`) also
+            // press the first pad, as the stand-in pad would (buttons and
+            // sticks), with or without focus: with a real pad connected the
+            // stand-in is not there. (Claude Opus 5.5, CGBJ-063: a bench
+            // harness for comparing builds; nothing without those settings.)
+            let scripted_state = if slot == 0 { scripted_pad() } else { None };
             #[allow(unused_mut)]
             let mut pad = match self.xinput(slot) {
                 Some(pad) => {
@@ -1833,7 +1839,10 @@ mod host {
             // (`VICTORY_PAD_FOCUS=1`): avoids ghost inputs when unfocused
             // without triggering the title's controller-lost screen.
             if pad_needs_focus() && !focused() {
-                return Some(PadState::default());
+                return Some(scripted_state.unwrap_or_default());
+            }
+            if let Some(extra) = scripted_state {
+                pad = super::merged(pad, extra);
             }
             // The scripted keys (`VICTORY_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
@@ -1853,10 +1862,7 @@ mod host {
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
-            #[cfg(feature = "diagnostics")]
-            let mut down = scripted();
-            #[cfg(not(feature = "diagnostics"))]
-            let mut down = Vec::new();
+            let mut down = scripted_keys();
             if focused() && !victory_core::menu::is_open() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
@@ -2075,6 +2081,59 @@ mod host {
             .filter(|&&(from, to, _)| (from..to).contains(&now))
             .map(|&(_, _, vk)| vk)
             .collect()
+    }
+
+    /// The scripted keys held now: `VICTORY_KEYS` (diagnostics builds) and
+    /// the keys file (`VICTORY_KEYS_FILE`, every build).
+    fn scripted_keys() -> Vec<u8> {
+        #[cfg(feature = "diagnostics")]
+        let mut down = scripted();
+        #[cfg(not(feature = "diagnostics"))]
+        let mut down = Vec::new();
+        down.extend(live_test_keys());
+        down
+    }
+
+    /// The scripted keys held now as the stand-in pad presses them (the
+    /// default table: buttons, sticks W/A/S/D and I/J/K/L, triggers Z and
+    /// C); `None` while none is held.
+    fn scripted_pad() -> Option<PadState> {
+        let keys: Vec<KeyState> = scripted_keys()
+            .into_iter()
+            .map(|vk| KeyState { virtual_key: vk, ..Default::default() })
+            .collect();
+        (!keys.is_empty()).then(|| super::fallback_for(&keys, false))
+    }
+
+    /// Bench input from a file (adapted from edsuuu/VI-BR-PORT cf3394b6 via
+    /// chapter-xen): the file holds a duration in milliseconds and virtual
+    /// key codes; they are held that long, and the file is removed once read.
+    fn live_test_keys() -> Vec<u8> {
+        static PATH: LazyLock<Option<std::path::PathBuf>> =
+            LazyLock::new(|| std::env::var_os("VICTORY_KEYS_FILE").map(Into::into));
+        let Some(path) = PATH.as_ref() else { return Vec::new() };
+        struct State {
+            poll: Instant,
+            release: Instant,
+            keys: Vec<u8>,
+        }
+        static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
+            let now = Instant::now();
+            Mutex::new(State { poll: now, release: now, keys: Vec::new() })
+        });
+        let now = Instant::now();
+        let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        if now >= state.poll {
+            state.poll = now + Duration::from_millis(50);
+            if let Ok(message) = std::fs::read_to_string(path) {
+                let _ = std::fs::remove_file(path);
+                let mut fields = message.split_whitespace();
+                let ms = fields.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                state.keys = fields.filter_map(|s| s.parse::<u8>().ok()).collect();
+                state.release = now + Duration::from_millis(ms.min(30000));
+            }
+        }
+        if now < state.release { state.keys.clone() } else { Vec::new() }
     }
 
     /// Whether pads are read only while our window has focus

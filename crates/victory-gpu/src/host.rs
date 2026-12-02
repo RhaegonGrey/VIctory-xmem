@@ -713,6 +713,70 @@ pub(crate) fn made_host() -> Option<&'static Host> {
 
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
+/// Waits until the host's submission `number` has run on the card (0: none
+/// to wait for); at most a minute. For frame generation presented by us,
+/// which must not record over work of the library's still to run
+/// ([`crate::hostfg::direct::gate`]). (Claude Opus 5.5, CGBJ-067.)
+/// As [`wait_submission`], `false` if the device is gone (its fence reads
+/// `u64::MAX`), the wait could not be set up, or the card has not got there
+/// in a minute.
+///
+/// Claude Opus 5.5, CGBJ-075: the limit was two seconds, which a cutscene's
+/// frame passed on 01.12 and frame generation went off for the run. The
+/// fence is looked at again every two seconds. An event whose registration
+/// may still fire is left open (one handle) instead of closed under it.
+pub(crate) fn wait_submission_ok(number: u64) -> bool {
+    let Some(host) = host() else { return false };
+    if number == 0 {
+        return true;
+    }
+    // SAFETY: the host's fence; an event of our own, closed after once its
+    // registration has fired.
+    unsafe {
+        let done = host.fence.GetCompletedValue();
+        if done == u64::MAX {
+            return false;
+        }
+        if done >= number {
+            return true;
+        }
+        let Ok(event) = CreateEventW(None, false, false, None) else { return false };
+        if host.fence.SetEventOnCompletion(number, event).is_err() {
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            return false;
+        }
+        for _ in 0..30 {
+            if WaitForSingleObject(event, 2000) == windows::Win32::Foundation::WAIT_OBJECT_0 {
+                let _ = windows::Win32::Foundation::CloseHandle(event);
+                let done = host.fence.GetCompletedValue();
+                return done != u64::MAX && done >= number;
+            }
+            if host.fence.GetCompletedValue() == u64::MAX {
+                break;
+            }
+        }
+        false
+    }
+}
+
+pub(crate) fn wait_submission(number: u64) {
+    let Some(host) = host() else { return };
+    if number == 0 {
+        return;
+    }
+    // SAFETY: the host's fence; an event of our own, closed after.
+    unsafe {
+        if host.fence.GetCompletedValue() >= number {
+            return;
+        }
+        let Ok(event) = CreateEventW(None, false, false, None) else { return };
+        if host.fence.SetEventOnCompletion(number, event).is_ok() {
+            WaitForSingleObject(event, 2000);
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(event);
+    }
+}
+
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
@@ -3222,6 +3286,8 @@ pub(crate) mod image_fence;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 pub mod node_test;
+// Claude Opus 5.5, CGBJ-067: frame generation presented by a thread of ours.
+mod fgdirect;
 mod panel;
 mod place;
 pub(crate) mod rec;
@@ -6073,6 +6139,14 @@ impl HostList {
                 uploads.push((upload, first_upload));
             }
         }
+        // What this list's copies and resolves write is written for the lists
+        // submitted after it: their uploads leave those levels out. Told only
+        // now: this list's own uploads, decided above, run on its prelude,
+        // before its copies. (A list submitted again tells it again, which
+        // changes nothing.)
+        for (copy, written) in &self.deferred().copied_into {
+            copy.gpu_written.submit(*written);
+        }
         uploads
     }
 }
@@ -7147,6 +7221,11 @@ struct Presenter {
     /// ([`crate::pillarbox`]).
     scaler: Option<crate::pillarbox::Scaler>,
     panel: panel::Panel,
+    /// The swap chain is AMD's frame generation one ([`crate::hostfg`]).
+    hostfg: bool,
+    /// Frames made by AMD's frame generation, presented by a thread of ours
+    /// (`VICTORY_FRAMEGEN_DIRECT=1`, [`fgdirect`]); made at the first present.
+    direct: Option<fgdirect::Direct>,
     framegen: Option<crate::framegen::Presentation>,
     present_timing: crate::framegen::PresentTiming,
     last_present: Option<std::time::Instant>,
@@ -7717,9 +7796,12 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // SAFETY: no back buffer is held; every submission was waited for.
+            // The presenting thread of frame generation (direct) stops first.
+            p.direct = None;
+            let buffers = if crate::hostfg::direct::on() { fgdirect::BUFFERS_DIRECT } else { BUFFERS };
             let resized = unsafe {
                 p.swap_chain.ResizeBuffers(
-                    BUFFERS,
+                    buffers,
                     back_width,
                     back_height,
                     format,
@@ -7741,6 +7823,11 @@ impl Host {
                         frame,
                         "the swap chain's buffers were made again for another size or format"
                     );
+                    if p.hostfg || crate::hostfg::direct::on() {
+                        // A frame generation context is made for one size: let
+                        // go, made again at the next prepare.
+                        crate::hostfg::display(width, height, format.0);
+                    }
                     self.log_video_memory("right after the swap chain's buffers were made again");
                 }
                 Err(e) => {
@@ -7760,6 +7847,17 @@ impl Host {
             }
         }
         let state = D3D12_RESOURCE_STATES(state_u32 as i32);
+        // Frame generation presented by us: the frame goes to the presenting
+        // thread, which alone presents ([`fgdirect`]); one plane only.
+        if crate::hostfg::direct::on() {
+            if self.present_direct(p, texture, state, planes, (width, height), format) {
+                p.panel.frame(p.meter.line_due());
+                p.meter.record_present(p.hwnd, windows::Win32::Foundation::S_OK);
+                return Some(false);
+            }
+            // Presented here: the presenting thread must not present too.
+            p.direct = None;
+        }
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -8078,11 +8176,21 @@ impl Host {
                 return None;
             }
             let mut showing = crate::timeline::span("the host's Present");
+            // Frame generation on the host (VICTORY_FRAMEGEN=1, ours): the
+            // frame is interpolated from the one before it when an upscale
+            // prepared it.
+            if p.hostfg {
+                crate::hostfg::before_present();
+            }
             let timing = crate::framegen::PresentTiming::enabled();
             let adaptive = crate::um::residency::adaptive();
             let started = (timing || adaptive).then(std::time::Instant::now);
             // The proxy paces generated frames against the display.
-            let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
+            let sync = if p.hostfg { crate::hostfg::sync_interval() } else { u32::from(generated) };
+            let status = p.swap_chain.Present(sync, DXGI_PRESENT(0));
+            if p.hostfg {
+                crate::hostfg::after_present(p.swap_chain.GetLastPresentCount().ok());
+            }
             if let Some(started) = started {
                 if adaptive && status == windows::Win32::Foundation::S_OK {
                     if let Some(last) = p.last_present.replace(started) {
@@ -8154,20 +8262,39 @@ impl Host {
                     Quality: 0,
                 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: BUFFERS,
+                BufferCount: if crate::hostfg::direct::on() { fgdirect::BUFFERS_DIRECT } else { BUFFERS },
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let proxy = crate::framegen::Presentation::create(&factory, &self.queue, hwnd, &desc);
-            let (swap_chain, framegen) = match proxy {
-                Some((swap_chain, fg)) => (swap_chain, Some(fg)),
-                None => (
-                    factory
-                        .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?,
-                    None,
-                ),
+            // AMD's frame generation swap chain of ours in place of the
+            // window's, when asked for (VICTORY_FRAMEGEN=1) and not presented
+            // by us (VICTORY_FRAMEGEN_DIRECT=1); else upstream's proxy
+            // (VICTORY_FIDELITYFX_FRAMEGEN=1); else the window's own.
+            let made = if crate::hostfg::on() && !crate::hostfg::direct::on() {
+                crate::hostfg::swap_chain(hwnd, &desc, &factory, &self.queue)
+            } else {
+                None
             };
+            let hostfg = made.is_some();
+            let (swap_chain, framegen) = match made {
+                Some(chain) => (chain, None),
+                None => match crate::framegen::Presentation::create(&factory, &self.queue, hwnd, &desc) {
+                    Some((swap_chain, fg)) => (swap_chain, Some(fg)),
+                    None => (
+                        factory
+                            .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
+                            .cast::<IDXGISwapChain3>()?,
+                        None,
+                    ),
+                },
+            };
+            if hostfg || crate::hostfg::direct::on() {
+                crate::hostfg::display(width, height, format.0);
+            }
+            if crate::hostfg::direct::on() {
+                crate::hostfg::direct::ACTIVE.store(true, Ordering::Release);
+                tracing::info!("frame generation (direct): frames are made by AMD's context and presented by a thread of ours");
+            }
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -8185,6 +8312,8 @@ impl Host {
                 scaler: None,
                 panel: panel::Panel::new(),
                 framegen,
+                hostfg,
+                direct: None,
                 present_timing: Default::default(),
                 last_present: None,
             })

@@ -721,12 +721,18 @@ fn upscaler() -> &'static Upscaler {
             Some("balanced") => fsr(1.0 / 1.7, "FSR 4 Balanced", "FSR4 B"),
             Some("performance") => fsr(0.5, "FSR 4 Performance", "FSR4 P"),
             _ => {
-                let host = var("VICTORY_FSR_HOST").as_deref() == Some("1");
+                // VICTORY_FSR_HOST=1 (upstream) or our VICTORY_FFX_HOST=1: the PC's
+                // FSR 4 serves the title's upscale, at VICTORY_FFX_SCALE when set
+                // (Claude Opus 5.5, CGBJ-078/086).
+                let host = var("VICTORY_FSR_HOST").as_deref() == Some("1")
+                    || var("VICTORY_FFX_HOST").as_deref() == Some("1");
+                let ffx = var("VICTORY_FFX_SCALE").and_then(|v| v.parse::<f32>().ok()).filter(|s| (0.25..=1.0).contains(s));
                 Upscaler {
-                    scale: var("VICTORY_RENDER_SCALE")
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .filter(|s| (0.5..=1.0).contains(s))
-                        .unwrap_or(2.0 / 3.0),
+                    scale: ffx.filter(|_| host).or_else(|| {
+                        var("VICTORY_RENDER_SCALE")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .filter(|s| (0.5..=1.0).contains(s))
+                    }).unwrap_or(2.0 / 3.0),
                     name: if host { "FSR 4" } else { "Built in" },
                     short: if host { "FSR4" } else { "Built in" },
                 }
@@ -1129,19 +1135,22 @@ impl GdiSurface {
                 format!("{rw}x{rh} -> {ow}x{oh} [{upscaler}]")
             }
         };
+        // Claude Opus 5.5, CGBJ-066: frame generation's state (was always "FG:OFF"):
+        // on, with the frames presented a second (real and generated).
+        // (CGBJ-086: upstream's own frame generation says its tag otherwise.)
+        let fg = match crate::hostfg::shown_fps() {
+            Some(shown) => format!("FG:ON {shown:.0}"),
+            None if crate::hostfg::on() => "FG:ON".to_string(),
+            None => crate::framegen::hud_tag().to_string(),
+        };
         let badge = if compact {
-            format!(
-                "{} | {}",
-                sizes(s.upscaler.short),
-                crate::framegen::hud_tag()
-            )
+            format!("{} | {fg}", sizes(s.upscaler.short))
         } else {
             format!(
-                "VIctory {} | {} | {} | {}",
+                "VIctory {} | {} | {} | {fg}",
                 env!("VICTORY_BUILD"),
                 s.mode_tag,
                 sizes(s.upscaler.name),
-                crate::framegen::hud_tag()
             )
         };
         self.text(
