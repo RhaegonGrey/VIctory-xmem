@@ -157,6 +157,11 @@ step_wine() {
   local ver dir=$deps/wine patch=$root/patches/wine.patch b=$deps/wineserver
   ver=$("$WINE_BIN" --version)
   local ref="${ver%% *}"
+  if [[ $ver = *Staging* ]]; then
+    echo "note: $ver is Wine Staging, whose server protocol differs from plain $ref; using system wineserver"
+    rm -rf "$b"
+    return
+  fi
   if [ ! -d "$dir/.git" ]; then
     git init -q "$dir"
     git -C "$dir" remote add origin "${WINE[0]}"
