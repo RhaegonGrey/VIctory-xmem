@@ -534,7 +534,7 @@ impl Host {
                     list.ResourceBarrier(&pre);
                     let Some(composer) = p.composer.as_mut() else { return false };
                     if composer
-                        .record(self, COMPOSE_BASE + 2 * slot, list, [(texture, base_fmt), (over, over_fmt)], real, size)
+                        .record(self, COMPOSE_BASE + 2 * slot, list, [(texture, base_fmt), (over, over_fmt)], real, size, (0, 0, size.0, size.1))
                         .is_err()
                     {
                         copy.close();
@@ -558,6 +558,7 @@ impl Host {
                             [(made, made_fmt), (over, over_fmt)],
                             made_ui,
                             size,
+                            (0, 0, size.0, size.1),
                         );
                         list.ResourceBarrier(&[transition(
                             made_ui,

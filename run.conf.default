@@ -41,6 +41,12 @@ VICTORY_BVH_BUILDER=1
 # Ray tracing with the card's own node test (0: without it).
 VICTORY_BVH_HARDWARE=
 
+# Dust and particles indoors: their light volume is held to this multiple of
+# the light around, so they are not lit by the open sky through the walls
+# (0: the title's own).
+# choices: 0|0.5|1|2|4
+VICTORY_AMBIENT_ALPHA=1
+
 # Title memory paging (0: memory stays where it starts, RAM or card).
 VICTORY_PAGES=
 
@@ -58,7 +64,8 @@ VICTORY_PAGE_ADAPTIVE=
 # Drain occupied texture blocks under VRAM pressure.
 VICTORY_POOL_MOVE=
 
-# 0: the CPU reads title memory on the card itself (about 100 MB/s).
+# How title memory on the card is read: 0 by the CPU itself, 1 by the card's
+# copies; unset, by copies only where the CPU reads it under 1000 MB/s.
 VICTORY_CARD_PULL=
 
 # Also move to the card pages it was only shown, never read hot.
