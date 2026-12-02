@@ -6758,6 +6758,10 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
         // The kernel writes the destination: it must not be guarded.
         crate::watch::writing(dst as usize, len);
     }
+    // `VICTORY_PAGES_CPU_QUIET`: what the processor reads here stays off the card for a while.
+    if crate::um::residency::cpu_quiet_on() {
+        crate::um::residency::read_through(src as usize, len);
+    }
     #[cfg(feature = "diagnostics")]
     let moved = crate::clock::Instant::now();
     let whole = read(src, dst, len);
@@ -7379,6 +7383,14 @@ impl Meter {
                 crate::descriptor::host::NEW_LATER.load(Ordering::Relaxed)
             );
             crate::texlate::line();
+            if crate::resource::mapped_levels() {
+                let [from_later, grown] =
+                    [0, 1].map(|i| crate::resource::MAPPED_LEVELS[i].load(Ordering::Relaxed));
+                tracing::info!(
+                    "textures from the levels mapped (VICTORY_MAPPED_LEVELS=0: every level), since the start: {from_later} host copies \
+                     made without their larger levels, {grown} grown since as more was mapped"
+                );
+            }
             {
                 let [copies, bytes, grown, whole] =
                     [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));

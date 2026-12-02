@@ -1,52 +1,86 @@
-# VIctory xmem
+# VIctory xmem (FSR output + BrLock tuned build)
 
-[VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card.
-A patched RADV maps the title's memory straight into the GPU, the way the
-console shares it, so nothing is copied back and forth every frame.
+[VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card, forked from [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (base commit `5a60834`).
+A patched RADV maps the title's memory straight into the GPU, the way the console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
-## Status (2026-11-27)
+## What this fork adds
 
-About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine
-tested: Ryzen 9 5950X, 32 GB, RX 9070 XT, Arch, Wine 11.22.
+On top of `lobomfz/VIctory-xmem`:
 
-## Run
+- **FSR 4 custom output size (`VICTORY_OUTPUT` + `VICTORY_FSR_4K`)**: allows running FSR 4 Performance at `2560x1440` (720p internal render) instead of being locked to 4K (`3840x2160`), improving CPU/GPU headroom.
+- **Distributed view-table reader-writer lock (`BrLock`)**: replaces `std::sync::RwLock` on `VIEWS` in `victory-gpu` so recording threads do not contend on a single atomic counter.
+- **`VICTORY_RECORDS_CBV_ASIDE=1`** & extended pipeline warm timeout (`900s`).
+- **`play-best.sh`**: ready-to-use launch preset with the best measured stability and visuals (`VICTORY_PORT_HEAP=0`, `VICTORY_TEXTURE_ROOM_PERCENT=85`, `VICTORY_RECORDS=0`, `VICTORY_TEXTURE_NO_WAIT=0`, `VICTORY_FSR_4K=performance`, `VICTORY_OUTPUT=2560x1440`, `VICTORY_RECORDS_SNAPSHOT=1`).
+
+Measured on RX 9070 XT + i7-14700F (Linux, Wine + patched RADV): ~36–37 fps avg (intro 36.8–37.0 fps, post-intro 36.4–37.1 fps, max ~49 fps) with clean character faces.
+
+## Quick start (Linux AMD)
+
+### Option A: Use the prebuilt `victory.exe` from GitHub Releases
+
+1. Clone this repository:
+   ```sh
+   git clone https://github.com/Lciarallo/VIctory-xmem.git
+   cd VIctory-xmem
+   ```
+2. Set up the Linux runtime dependencies (Mesa RADV, vkd3d-proton, wineserver, SDK/DLLs, FSR 4):
+   ```sh
+   ./setup.sh sdk dlls mesa vkd3d wine prefix fsr4
+   ```
+3. Download `victory.exe` from the [Releases](https://github.com/Lciarallo/VIctory-xmem/releases) page and place it at:
+   ```sh
+   mkdir -p target/x86_64-pc-windows-msvc/diag
+   mv ~/Downloads/victory.exe target/x86_64-pc-windows-msvc/diag/victory.exe
+   chmod +x target/x86_64-pc-windows-msvc/diag/victory.exe
+   ```
+4. Point to your own game dump and run:
+   ```sh
+   echo 'GAME=/path/to/your/dump' > run.conf
+   ./run.sh shaders
+   ./play-best.sh
+   ```
+
+### Option B: Build everything from source
 
 ```sh
+git clone https://github.com/Lciarallo/VIctory-xmem.git
+cd VIctory-xmem
 ./setup.sh
+./setup.sh fsr4
 # The first run asks for your game folder and writes run.conf (or write GAME=/path/to/your/dump in it)
 ./run.sh shaders
-./run.sh play
+./play-best.sh
 ```
 
-`setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine,
-the Windows SDK and VIctory itself. It names any tool it misses.
-Saves, caches and logs stay in `local/`.
+`setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine, the Windows SDK and VIctory itself. It names any tool it misses. Saves, caches and logs stay in `local/`.
 
-The first `play` prepares every pipeline from your dump before the game opens:
-several minutes and about 6 GiB of cache. If you interrupt it, run `play` again
-and it resumes. With `VICTORY_WARM=0` the game opens at once
-instead and each pipeline is made the first time it is drawn: missing
-geometry and stutter at first, less each run as the cache fills.
+The first `play` prepares every pipeline from your dump before the game opens: several minutes and about 6 GiB of cache. If you interrupt it, run `./play-best.sh` (or `./run.sh play`) again and it resumes. With `VICTORY_WARM=0` the game opens at once instead and each pipeline is made the first time it is drawn: missing geometry and stutter at first, less each run as the cache fills.
 
-Settings go after the mode, or in `run.conf`:
+## Options
+
+You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 
 | Setting | Effect |
 |---------|--------|
-| `CONSOLE=series-s` | Series S profile |
 | `VICTORY_OUTPUT=2560x1440` | Output size: 1280x720, 1664x936, 1920x1080, 2560x1440 or 3840x2160. 2560x1440 by default; with FSR 4, 3840x2160 unless set |
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
-| `VICTORY_BVH_BUILDER=0` | No ray tracing |
+| `RT=1` (`VICTORY_BVH_BUILDER=1`) | Enable ray tracing (`VICTORY_BVH_BUILDER=0` disables it) |
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
+| `CONSOLE=series-s` | Series S profile (default in `play-best.sh`: `series-x`) |
+| `OUT=3840x2160` (`VICTORY_OUTPUT`) | FSR output / render size (default in `play-best.sh`: `2560x1440`) |
+| `FSR=0` (`VICTORY_FSR_4K=performance`) | Disable/configure FSR 4 upscaler |
+| `ROOM=75` | Lower texture VRAM budget percent (default in `play-best.sh`: `85`) |
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_PAGE_PASS_MS`, `VICTORY_PAGE_MOVE_MB` | Paging interval and pass budget, default 400 ms and 32 MiB |
 | `VICTORY_PAGE_ADAPTIVE=1` | Adjust the discretionary page budget using migration time and render-thread present intervals |
 | `VICTORY_PAGE_SAMPLE=1`, `VICTORY_LOOP_PROBE=<shader hash prefix>` | Sample pages visited by a selected BVH traversal shader in a diagnostics build |
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself (about 100 MB/s) instead of by the card's copies |
+| `VICTORY_PAGES_CPU_QUIET=75` | Title pages off the card that our copies read stay off it that many ticks of 200 ms (75: 15 s): fewer frames spent reading the card's memory with ray tracing. Off by default |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
 | `VICTORY_FSR_4K=performance` | FSR 4 (quality, balanced or performance) to `VICTORY_OUTPUT`, 4K unless set, after `./setup.sh fsr4` |
@@ -64,8 +98,10 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PANEL=full` | Performance panel: `full` (everything), `compact` (graph and a summary line), `fps` (just the frame rate) or `off`. `F3` hides it, `Shift+F3` steps through the modes; the in-game menu changes it at once |
 | `VICTORY_LOG=warn` | How much VIctory logs: `info` (default), `warn`, `error` or `off`; quieter runs format and write less text. Also takes a filter such as `victory_gpu=warn,info`. `VERBOSE=1` turns the Wine, vkd3d-proton and DXVK lines back on |
 | `VICTORY_MENU=1` | In-game settings menu on `F1` (off by default): Up/Down select, Left/Right change, Del clear. It edits the settings in this table, saves them at once to `local/menu.conf` (read after `run.conf`), and they apply at the next start (the menu's "Save and restart game" row restarts for you, "Quit game" closes it). Every setting, with its description and default, is listed in `run.conf.default`: add a switch there and it appears in the menu |
-| `MUTE=1` | No sound |
 | `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
+| `GAMESCOPE=0` | Run without `gamescope` |
+| `SAFE=1` (`./run.sh play SAFE=1`) | Without the newer, faster paths |
+| `MUTE=1` (`./run.sh play MUTE=1`) | No sound |
 
 The residency log includes the duration of the last pass and the number of
 pages demoted after a CPU access within two seconds of promotion. Use
@@ -127,6 +163,8 @@ reference PNGs independently of a game installation.
 `tools/patch.sh <name>`.
 
 ## Credits
+
+Forked from [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem).
 
 [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and contributors,
 through [avatarmanz](https://github.com/avatarmanz/VIctory-7900XTX),

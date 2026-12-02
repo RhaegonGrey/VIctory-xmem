@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use victory_hle::known_pipelines as known;
 
 /// A pipeline that takes longer is taken for one the compiler hangs on.
-const LONGEST: Duration = Duration::from_secs(45);
+const LONGEST: Duration = Duration::from_secs(900);
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;

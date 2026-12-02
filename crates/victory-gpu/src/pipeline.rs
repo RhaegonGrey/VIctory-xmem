@@ -823,6 +823,8 @@ pub(crate) extern "system" fn create_compute(
     )
 }
 
+/// A compute pipeline from a shader container the host made itself (the
+/// console's precompiled pipelines, `device.rs` `precompiled_compute`).
 pub(crate) fn create_compute_from(container: &[u8], iid: *const Iid, out: *mut This) -> HRESULT {
     hand_out(
         vec![shader("compute", container)],
@@ -887,7 +889,6 @@ pub(crate) fn probe_note(this: This, state: impl FnOnce() -> String) {
     tracing::info!("P.4 probe 1c8_{key:016x}: {state}");
     seen.push(state);
 }
-
 /// Device method 0x1f0: the plain compute description plus console
 /// extensions `(desc, extension count, extensions, iid, out)`.
 /// shortcut: the extensions (console shader settings) are ignored, as is
