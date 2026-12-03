@@ -3,7 +3,7 @@
 [VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card, forked from [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (base commit `5a60834`).
 A patched RADV maps the title's memory straight into the GPU, the way the console shares it, so nothing is copied back and forth every frame.
 
-No game files in here. Bring your own dump.
+This repository contains source code only. See the notice under [Run](#run).
 
 ## Status
 
@@ -48,6 +48,12 @@ Measured on RX 9070 XT + i7-14700F (Linux, Wine + patched RADV): ~36–37 fps av
 
 ### Option B: Build everything from source
 
+> **Before you start.** By following these steps you agree to use only copies of
+> the program that you obtained lawfully, and you confirm that you own or are
+> otherwise authorised to use the copy you point this build at. The project does
+> not help you obtain it and does not support unlawfully obtained copies. If
+> that is not the case, do not continue.
+
 ```sh
 git clone https://github.com/Lciarallo/VIctory-xmem.git
 cd VIctory-xmem
@@ -64,13 +70,18 @@ The first `play` prepares every pipeline from your dump before the game opens: s
 
 ## Options
 
-You can override settings directly when calling `./play-best.sh` or `./run.sh`:
+You can override settings directly when calling `./play-best.sh` or `./run.sh`.
+`VICTORY_*` variables put on the shell line before `run.sh` are cleared; put them after the mode, or in `run.conf`:
 
 | Setting | Effect |
 |---------|--------|
 | `VICTORY_OUTPUT=2560x1440` | Output size: 1280x720, 1664x936, 1920x1080, 2560x1440 or 3840x2160. 2560x1440 by default; with FSR 4, 3840x2160 unless set |
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
+| `VICTORY_FRAME_INTERVAL_MS=33.333` | Frame interval in ms: 33.333 for a 30 fps cap, 16.667 for 60, 0 for no wait; unset follows the title |
+| `VICTORY_KBM_PC=1` | PC-style keyboard and mouse controls (see [Controls](#controls)) |
+| `VICTORY_DUALSENSE=1` | A DualSense on USB: the PS5 build's light bar, adaptive triggers and haptics (see [Controls](#controls)) |
+| `VICTORY_HAPTICS_GAIN_DB=8` | DualSense haptics gain in dB (default 8) |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
 | `RT=1` (`VICTORY_BVH_BUILDER=1`) | Enable ray tracing (`VICTORY_BVH_BUILDER=0` disables it) |
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
@@ -95,6 +106,7 @@ You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 | `VICTORY_UI_PLANE=3840x2160` | Separate 4K HUD plane, including with host FSR |
 | `VICTORY_FSR_HOST=1` | FSR 4 for the title's own upscaling at its own sizes, any profile (Series S: 720p to 1080p), after `./setup.sh fsr4` |
 | `VICTORY_PRESENT_TIMING=1` | Log time spent in Present, successful render presents, SDK-generated frames and DXGI display timestamps where available |
+| `VICTORY_LATE_FENCE=1` | Submit behind in-flight cross-queue fences instead of draining on the CPU; helps some 1% lows |
 | `VICTORY_LOD_SCALE=0.35` | How far detailed models reach: 1.0 (the title's) is 1,000 m, 0.1 is 145 m. 0.05 to 1.0; fewer draws, more pop-in |
 | `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 128) |
 | `VICTORY_VEHICLE_LOD_BIAS=0.5` | Simpler distant vehicles the higher it is (the title's 0.0; -2 to 4) |
@@ -103,6 +115,9 @@ You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 | `VICTORY_WARM=0` | Open the game without preparing pipelines first; they are made at first use |
 | `VICTORY_PLACED_COPIED=1` | Share GPU-written mips with compatible placed views, including views made after a copy. Off by default |
 | `VICTORY_KEEP_GPU_WRITTEN=1` | Preserve individual GPU-written mips through deferred title uploads. Enabled by `VICTORY_PLACED_COPIED=1` unless explicitly set to `0` |
+| `VICTORY_GLASS_DITHER_OFF=1` | House window glass: stop the stripes that blink every other frame |
+| `VICTORY_GLASS_DIRT_OPACITY=0.4` | House window glass: the dirt opacity that removes the grey vertical drips; 0.4 keeps the panes' average brightness |
+| `VICTORY_KILL_CONTINUE=1` | Keep killed pixels in their quad, for the frosted-glass blinking lines |
 | `VICTORY_PANEL=full` | Performance panel: `full` (everything), `compact` (graph and a summary line), `fps` (just the frame rate) or `off`. `F3` hides it, `Shift+F3` steps through the modes; the in-game menu changes it at once |
 | `VICTORY_LOG=warn` | How much VIctory logs: `info` (default), `warn`, `error` or `off`; quieter runs format and write less text. Also takes a filter such as `victory_gpu=warn,info`. `VERBOSE=1` turns the Wine, vkd3d-proton and DXVK lines back on |
 | `VICTORY_PRESET=medium` | Settings preset: `potato`, `low`, `medium`, `high` or `ultra` (see [Presets](#presets)); individual settings override it |
@@ -244,12 +259,39 @@ With `VICTORY_KBM_PC=1` (off by default), the keyboard and mouse use a PC-style 
 
 `VICTORY_MOUSE_SENS` scales mouse look; `VICTORY_MOUSE_INVERT_Y=1` inverts Y.
 
+With `VICTORY_DUALSENSE=1` (off by default), a DualSense shows what the PS5
+build of the game sends it: the light bar's colours, the adaptive triggers'
+effects, and the haptics on its actuators. Rumble stays as it is and adds to
+the haptics, as on the PS5. The light bar and triggers are written to the
+controller's `/dev/hidrawN`, which must be writable by you (Steam's udev rules
+do that); the haptics play on channels 3 and 4 of its USB audio device. Wired
+(USB) only: the light bar and triggers over Bluetooth are untested, and the
+haptics need USB. `VICTORY_HAPTICS_GAIN_DB` sets the haptics' strength (8 by
+default); `VICTORY_HAPTICS_LOG=1` logs their levels.
+
+## Wine
+
+A crash in `ntdll.dll` (`RtlWakeAddressSingle`, a read near null) or a freeze
+at a random moment, minutes or hours in, is Wine's wait-on-address wake race,
+fixed in Wine by `81e52628b` (2026-10-14). `tools/wake-race.sh` tells whether
+the Wine or Proton you run on has it; if it does, use one that has that commit.
+
 ## Patches
 
 `patches/` holds what changes in Mesa, vkd3d-proton and Wine
 (`<name>.<submodule>.patch`: in a submodule of it). Edit under
 `deps/<name>`, rebuild with `./setup.sh <name>`, save with
 `tools/patch.sh <name>`.
+
+## Repacks and third-party distributions
+
+This project does not collaborate with, endorse or support groups that
+repackage it with proprietary code, assets, keys or cracks. A package that
+bundles any of those is not this project, and problems caused by one are out of
+scope. Do not ask for, link to or distribute such packages here.
+
+If you share a build, share this repository's source and let each user supply
+their own copy. Do not put proprietary files in a release archive.
 
 ## Credits
 
